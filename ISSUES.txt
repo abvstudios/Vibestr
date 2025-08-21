@@ -1,14 +1,18 @@
-No margin between the top of content area and the first items.
+Profile page view
 
+Allow following of RSS feeds
+
+relay selection (pull from njump.me?)
+
+---
+
+Sanity check scroll-to-mark-as-viewed feature - it's buggy
+
+No margin between the top of content area and the first items.
 
 Add search feature
 
-
-Save videos to photo album
-
+View videos like we do photos - Save videos to photo album?
 
 Can this app accept (or can we share sheet or open in) with nostr:note1ljasfd ???
 Properly show nostr:nprofile1sadf links
-
-
-Sanity check scroll-to-mark-as-viewed feature

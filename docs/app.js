@@ -73,6 +73,8 @@ const state = {
   quotes: {}, // id -> mentioned note event cache
   nip05: {}, // pubkey -> { id, status: 'ok'|'unverified'|'none', ts }
   lastRefresh: 0,
+  profilePk: null, // currently viewed profile pubkey (hex)
+  prevView: 'inbox', // previous view for Back navigation from profile
 };
 
 // Session-only: track posts marked read during this visit so they remain visible until reload
@@ -218,6 +220,13 @@ function updateViewTitle(){
   const el = $('#viewTitle'); if (!el) return;
   let title = 'Inbox';
   switch (state.view){
+    case 'profile': {
+      const pk = state.profilePk;
+      const prof = pk ? state.profiles?.[pk] : null;
+      const dn = (prof?.display_name || prof?.name || '').trim();
+      title = dn || 'Profile';
+      break;
+    }
     case 'favorites': title = 'Favorites'; break;
     case 'archive': title = 'Archive'; break;
     case 'following': title = 'Following'; break;
@@ -225,6 +234,14 @@ function updateViewTitle(){
     default: title = 'Inbox';
   }
   el.textContent = title;
+}
+
+function openProfile(pk){
+  if (!pk) return;
+  state.prevView = state.view;
+  state.profilePk = pk;
+  state.view = 'profile';
+  renderFeed();
 }
 
 function updateSettingsStats(){
@@ -421,6 +438,14 @@ function eventToCard(ev){
   } else {
     ava.textContent = '👤';
   }
+  // Make avatar and author name clickable to open profile
+  try {
+    ava.classList.add('clickable');
+    ava.title = 'View profile';
+    ava.addEventListener('click', () => openProfile(ev.pubkey));
+    authorEl.classList.add('clickable');
+    authorEl.addEventListener('click', () => openProfile(ev.pubkey));
+  } catch {}
   const contentEl = node.querySelector('[data-field="content"]');
   contentEl.replaceChildren(...buildContent(ev, { allowQuotes: true }));
   const favBtn = node.querySelector('.fav');
@@ -453,6 +478,14 @@ function renderFeed(){
     emptyStateEl.style.display = 'none';
     feedEl.innerHTML = '';
     renderFollowingView().catch(()=>{});
+    updateNavSelection();
+    return;
+  }
+  if (state.view === 'profile') {
+    try { console.debug('[Vibestr][render] enter view', { view: 'profile', pk: state.profilePk }); } catch {}
+    emptyStateEl.style.display = 'none';
+    feedEl.innerHTML = '';
+    renderProfileView().catch(()=>{});
     updateNavSelection();
     return;
   }
@@ -678,6 +711,11 @@ async function renderFollowingView(){
     const sep2 = document.createTextNode(' 𑗅 ');
     metaLine.append(name, sep1, pkline, sep2, nipEl);
     meta.append(metaLine);
+    // Make avatar and name clickable to open profile
+    try {
+      ava.classList.add('clickable'); ava.title='View profile'; ava.addEventListener('click', () => openProfile(pk));
+      name.classList.add('clickable'); name.addEventListener('click', () => openProfile(pk));
+    } catch {}
     const actions = document.createElement('div'); actions.className='actions';
     // Overflow menu: single "..." button
     const menuBtn = document.createElement('button'); menuBtn.className='icon-btn menu-btn'; menuBtn.type='button'; menuBtn.setAttribute('aria-haspopup','true'); menuBtn.setAttribute('aria-expanded','false'); menuBtn.title = 'More actions'; menuBtn.textContent = '…';
@@ -760,6 +798,76 @@ async function renderFollowingView(){
   }
 
   // (listeners already attached above)
+}
+
+// Profile view
+async function renderProfileView(){
+  const feed = feedEl;
+  const pk = state.profilePk;
+  if (!pk){
+    const emp = document.createElement('section'); emp.className='empty';
+    emp.innerHTML = '<p>No profile selected.</p>';
+    feed.appendChild(emp);
+    return;
+  }
+  // Ensure we show latest profile metadata if missing
+  if (!state.profiles[pk]){ try { await refreshProfile(pk); } catch {} }
+  const prof = state.profiles?.[pk] || null;
+
+  // Header card (reuse follow-card layout)
+  const card = document.createElement('article'); card.className='post follow-card';
+  const header = document.createElement('header'); header.className='post-h';
+  const ava = document.createElement('div'); ava.className='avatar';
+  if (prof?.picture){ const img=document.createElement('img'); img.src=prof.picture; img.alt=''; ava.append(img);} else { ava.textContent='👤'; }
+  const meta = document.createElement('div'); meta.className='meta';
+  const name = document.createElement('div'); name.className='author'; name.textContent=(prof?.display_name||prof?.name||'').trim() || shortenAuthor(pk);
+  const pkline = document.createElement('div'); pkline.className='time'; setupPkCopy(pkline, pk);
+  const nipEl = document.createElement('div'); nipEl.className='nip05'; renderNip05Badge(nipEl, pk);
+  const metaLine = document.createElement('div'); metaLine.className='meta-line';
+  const sep1 = document.createTextNode(' 𑗅 ');
+  const sep2 = document.createTextNode(' 𑗅 ');
+  metaLine.append(name, sep1, pkline, sep2, nipEl);
+  meta.append(metaLine);
+  const actions = document.createElement('div'); actions.className='actions';
+  const backBtn = document.createElement('button'); backBtn.className='icon-btn'; backBtn.type='button'; backBtn.textContent='Back';
+  const refreshPostsBtn = document.createElement('button'); refreshPostsBtn.className='chip'; refreshPostsBtn.type='button'; refreshPostsBtn.textContent='Refresh posts';
+  actions.append(backBtn, refreshPostsBtn);
+  header.append(ava, meta, actions);
+  const body = document.createElement('div'); body.className='post-content';
+  const about = (prof?.about||'').trim();
+  if (about) { body.textContent = about; }
+  else { body.innerHTML = '<span class="muted"><em>no description</em></span>'; }
+  card.append(header, body);
+  feed.appendChild(card);
+
+  backBtn.addEventListener('click', () => { state.view = state.prevView || 'inbox'; renderFeed(); });
+  refreshPostsBtn.addEventListener('click', async () => {
+    const keep = refreshPostsBtn.textContent; refreshPostsBtn.textContent='Refreshing…'; refreshPostsBtn.disabled = true;
+    await refreshProfilePosts(pk);
+    refreshPostsBtn.textContent = keep; refreshPostsBtn.disabled = false;
+    renderFeed();
+  });
+
+  // Render all posts by this author (from cache)
+  const posts = Object.values(state.posts).filter(ev => ev.pubkey === pk);
+  posts.sort((a,b)=> (b.created_at||0)-(a.created_at||0));
+  if (!posts.length){
+    const emp = document.createElement('section'); emp.className='empty';
+    emp.innerHTML = '<p>No posts for this profile yet.</p><p>Tap “Refresh posts”.</p>';
+    feed.appendChild(emp);
+    return;
+  }
+  for (const ev of posts){ feed.appendChild(eventToCard(ev)); }
+}
+
+async function refreshProfilePosts(pk){
+  if (!pk) return;
+  try{
+    const events = await queryRelaysOnce(state.relays, { kinds:[1], authors:[pk], limit: 100 });
+    for (const ev of events){ state.posts[ev.id] = ev; }
+    if (!state.profiles[pk]){ try { await refreshProfile(pk); } catch {} }
+    persistStorage();
+  } catch (e){ try { console.warn('[Vibestr][profile] refreshProfilePosts failed', e); } catch {} }
 }
 
 // IntersectionObserver to hide posts once fully viewed in Inbox
