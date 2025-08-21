@@ -4,7 +4,14 @@ const $$ = (s, r=document) => Array.from(r.querySelectorAll(s));
 
 // Service worker
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(console.warn));
+  window.addEventListener('load', () => {
+    try {
+      const swUrl = new URL('sw.js', import.meta.url);
+      const scopeUrl = new URL('./', import.meta.url);
+      navigator.serviceWorker.register(swUrl.toString(), { scope: scopeUrl.pathname })
+        .catch(console.warn);
+    } catch (e) { console.warn(e); }
+  });
 }
 
 // Disable browser scroll restoration so we control scroll position after reload/back
@@ -180,7 +187,7 @@ const buildTag = $('#buildTag');
 async function updateBuildTag(){
   if (!buildTag) return;
   try{
-    const swUrl = new URL('sw.js', location.href).toString();
+    const swUrl = new URL('sw.js', import.meta.url).toString();
     const res = await fetch(swUrl, { cache: 'no-store' });
     if (!res.ok) { buildTag.textContent = 'dev'; return; }
     const txt = await res.text();
@@ -236,12 +243,73 @@ function updateViewTitle(){
   el.textContent = title;
 }
 
+// --- Router: path-based navigation ---
+function viewToPath(view, pk){
+  switch(view){
+    case 'inbox': return '/inbox';
+    case 'favorites': return '/favorites';
+    case 'archive': return '/archive';
+    case 'following': return '/following';
+    case 'settings': return '/settings';
+    case 'profile': return pk ? `/profile/${pk}` : '/profile';
+    default: return '/inbox';
+  }
+}
+async function decodeToHexPubkey(maybe){
+  if (!maybe) return null;
+  const s = String(maybe).trim();
+  if (/^[0-9a-f]{64}$/i.test(s)) return s.toLowerCase();
+  try {
+    const nip19 = await getNip19();
+    const d = nip19.decode(s);
+    if (d.type === 'npub' && typeof d.data === 'string') return d.data.toLowerCase();
+    if (d.type === 'nprofile' && d.data?.pubkey) return String(d.data.pubkey).toLowerCase();
+  } catch {}
+  return null;
+}
+async function applyRoute(pathname){
+  try { console.debug('[Vibestr][router] applyRoute', { pathname }); } catch {}
+  const path = String(pathname || '/').replace(/\/+$/,'') || '/';
+  const segs = path.split('/').filter(Boolean);
+  let view = 'inbox';
+  let profilePk = null;
+  if (segs.length === 0){
+    view = 'inbox';
+  } else if (segs[0] === 'inbox'){
+    view = 'inbox';
+  } else if (segs[0] === 'favorites'){
+    view = 'favorites';
+  } else if (segs[0] === 'archive'){
+    view = 'archive';
+  } else if (segs[0] === 'following'){
+    view = 'following';
+  } else if (segs[0] === 'settings'){
+    view = 'settings';
+  } else if (segs[0] === 'profile'){
+    view = 'profile';
+    const spec = segs[1] || '';
+    profilePk = /^[0-9a-f]{64}$/i.test(spec) ? spec.toLowerCase() : await decodeToHexPubkey(spec);
+  } else {
+    view = 'inbox';
+  }
+  state.view = view;
+  state.profilePk = profilePk || null;
+}
+function navigateTo(path, { replace=false } = {}){
+  const url = new URL(path, location.origin);
+  try {
+    if (replace) history.replaceState({}, '', url);
+    else history.pushState({}, '', url);
+  } catch {}
+  applyRoute(url.pathname).then(() => { renderFeed(); });
+}
+window.addEventListener('popstate', () => {
+  applyRoute(location.pathname).then(() => { renderFeed(); });
+});
+
 function openProfile(pk){
   if (!pk) return;
-  state.prevView = state.view;
-  state.profilePk = pk;
-  state.view = 'profile';
-  renderFeed();
+  navigateTo(`/profile/${pk}`);
 }
 
 function updateSettingsStats(){
@@ -256,7 +324,7 @@ scrim?.addEventListener('click', () => toggleDrawer(false));
   $('#sheetFollow')?.addEventListener('click', () => { toggleSheet(false); openFollowDialog(); });
   $('#sheetRefresh')?.addEventListener('click', () => { toggleSheet(false); refreshFeed(); });
   // Open Settings as a normal page (inline view)
-  $('#sheetStorage')?.addEventListener('click', () => { toggleSheet(false); state.view = 'settings'; renderFeed(); });
+  $('#sheetStorage')?.addEventListener('click', () => { toggleSheet(false); navigateTo('/settings'); });
 
 $('#addFollowBtn')?.addEventListener('click', openFollowDialog);
 $('#drawerFollowBtn')?.addEventListener('click', () => { toggleDrawer(false); openFollowDialog(); });
@@ -267,7 +335,11 @@ $('#refreshBtn')?.addEventListener('click', refreshFeed);
   $('.drawer .drawer-nav')?.addEventListener?.('click', (e) => {
     const t = e.target.closest('.nav-item'); if(!t) return;
     const view = t.dataset.view;
-    if (view) { state.view = view; renderFeed(); toggleDrawer(false); }
+    if (view) {
+      const path = view === 'inbox' ? '/inbox' : `/${view}`;
+      navigateTo(path);
+      toggleDrawer(false);
+    }
   });
 
 // Follow dialog
@@ -840,7 +912,7 @@ async function renderProfileView(){
   card.append(header, body);
   feed.appendChild(card);
 
-  backBtn.addEventListener('click', () => { state.view = state.prevView || 'inbox'; renderFeed(); });
+  backBtn.addEventListener('click', () => { try { history.back(); } catch { state.view = 'inbox'; renderFeed(); } });
   refreshPostsBtn.addEventListener('click', async () => {
     const keep = refreshPostsBtn.textContent; refreshPostsBtn.textContent='Refreshing…'; refreshPostsBtn.disabled = true;
     await refreshProfilePosts(pk);
@@ -1180,6 +1252,44 @@ function queryRelaysOnce(relayUrls, filter){
 // Boot
 loadFollows();
 loadStorage();
-renderFeed();
+// Handle GitHub Pages SPA redirect format: /?/path or ?p=/path
+// This rewrites the URL back to the clean path before routing
+(function handleSpaRedirect(){
+  try{
+    const l = window.location;
+    const s = l.search || '';
+    if (!s) return;
+    // Example redirected URL: /repo/?/profile/abc&x=1#hash
+    if (s[1] === '/'){
+      // Turn first '&' into '?' to restore query string
+      let decoded = s.slice(1); // remove leading '?'
+      const amp = decoded.indexOf('&');
+      if (amp !== -1) decoded = decoded.slice(0, amp) + '?' + decoded.slice(amp + 1);
+      // Preserve base path (/repo) by removing trailing '/'
+      const dest = l.pathname.replace(/\/$/, '') + decoded + l.hash;
+      history.replaceState(null, '', dest);
+    } else if (s.startsWith('?p=')){
+      // Optional support: ?p=/path&...
+      const rest = decodeURIComponent(s.slice(3));
+      const firstAmp = rest.indexOf('&');
+      let path = firstAmp === -1 ? rest : rest.slice(0, firstAmp) + '?' + rest.slice(firstAmp + 1);
+      if (!path.startsWith('/')) path = '/' + path;
+      const dest = l.pathname.replace(/\/$/, '') + path + l.hash;
+      history.replaceState(null, '', dest);
+    }
+  } catch {}
+})();
+// Initialize router from current URL, normalize root to /inbox
+applyRoute(location.pathname).then(() => {
+  // If path is root or unknown (canonical mismatch), normalize with replace
+  const canonical = viewToPath(state.view, state.profilePk);
+  const cur = new URL(location.pathname, location.origin).pathname;
+  const can = new URL(canonical, location.origin).pathname;
+  if (cur !== can) {
+    navigateTo(can, { replace: true });
+  } else {
+    renderFeed();
+  }
+});
 updateBuildTag();
 // Do NOT auto-load new posts on open (per requirement)

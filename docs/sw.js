@@ -3,7 +3,7 @@
 // - Bump CACHE whenever shipped assets change (app.js/styles/index.html/icons).
 // - This forces clients to fetch the latest files and keeps update semantics simple.
 // - The app header build tag parses this value to display the current build.
-const CACHE = 'vibestr-v20'; // BUILD NUMBER TO INCREMENT FOR CACHE-BUSTING
+const CACHE = 'vibestr-v22'; // BUILD NUMBER TO INCREMENT FOR CACHE-BUSTING
 const ASSETS = [
   './',
   './index.html',
@@ -41,9 +41,20 @@ self.addEventListener('fetch', (event) => {
   const sameOrigin = url.origin === self.location.origin;
 
   if (req.mode === 'navigate') {
-    // SPA-style navigate fallback
+    // SPA-style navigate fallback: if network fails OR returns non-OK (e.g., 404), serve index.html
     event.respondWith((async () => {
-      try { return await fetch(req); } catch { return await caches.match('./index.html'); }
+      const indexUrl = new URL('index.html', self.registration.scope).toString();
+      try {
+        const res = await fetch(req);
+        if (!res || !res.ok) {
+          const cached = await caches.match(indexUrl);
+          return cached || fetch(indexUrl);
+        }
+        return res;
+      } catch {
+        const cached = await caches.match(indexUrl);
+        return cached || fetch(indexUrl);
+      }
     })());
     return;
   }
